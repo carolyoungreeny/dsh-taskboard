@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.DS_Store
+
+# 视觉 harness 的 React UMD 本地下载，不随仓库分发（见 scripts/visual/README.md）
+scripts/visual/react.js
+scripts/visual/react-dom.js
+
+# CHANGELOG 按项目约定只在本地维护，不进版本库
+CHANGELOG.md

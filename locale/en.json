@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Task board",
+    "description": "Project kanban: project list, per-project group board and a card drawer, with template-created projects, assignees, priorities, subtasks and comments. Data lives in local Markdown files under ~/Taskboard.",
+    "detail": "docs/DETAIL.md"
+  }
+}

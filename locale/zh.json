@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "任务看板",
+    "description": "项目看板：项目列表 → 分组看板 → 任务抽屉；支持模板建项目、执行人/优先级/子任务/留言。数据存本机 ~/Taskboard 的 Markdown 文件。",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>taskboard visual harness</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #fff; }
+  #root { width: 100vw; height: 100vh; }
+</style>
+<script src="./react.js"></script>
+<script src="./react-dom.js"></script>
+<script>
+  window.__ModuleLoader__ = { load: function (reg) { window.__reg = reg } };
+</script>
+</head>
+<body>
+<div id="root"></div>
+<script src="./client.js"></script>
+<script>
+  const captured = {};
+  const ctx = {
+    slots: {
+      inject: function (key, callback) { callback(); return function () {}; },
+      register: function (options, component) { captured[options.name] = component; return function () {}; }
+    },
+    theme: { getTheme: function () { return { active: { colorScheme: 'light' } }; } },
+    on: function () { return function () {}; }
+  };
+
+  const face = window.__reg.factory(function (name) { return window.React; });
+  face.apply(ctx);
+  ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(captured['main']));
+
+  const params = new URLSearchParams(location.search);
+  const view = params.get('view') || 'home';
+  const projectId = params.get('projectId');
+  const cardId = params.get('cardId') || params.get('card');
+
+  function wait(ms, run) { window.setTimeout(run, ms); }
+
+  function openProject(run) {
+    const node = projectId
+      ? document.querySelector('[data-project-id="' + projectId + '"]')
+      : document.querySelector('[data-project-id]');
+    if (node) node.click();
+    if (run) wait(600, run);
+  }
+
+  if (view === 'board') wait(600, function () { openProject(null); });
+  if (view === 'drawer') {
+    wait(600, function () {
+      openProject(function () {
+        const node = cardId
+          ? document.querySelector('[data-card-id="' + cardId + '"]')
+          : document.querySelector('[data-card-id]');
+        if (node) node.click();
+      });
+    });
+  }
+
+  window.addEventListener('error', function (event) {
+    document.title = 'ERROR ' + event.message;
+  });
+  window.addEventListener('unhandledrejection', function (event) {
+    document.title = 'REJECT ' + (event.reason && event.reason.message ? event.reason.message : String(event.reason));
+  });
+
+  if (params.get('smoke') === '1') {
+    const results = [];
+    function assert(name, ok) { results.push(name + '=' + (ok ? 'ok' : 'FAIL')); }
+    window.setTimeout(async function () {
+      assert('projects3', document.querySelectorAll('[data-project-id]').length === 3);
+      assert('templates2', document.querySelectorAll('[data-template-id]').length === 2);
+      openProject(function () {
+        assert('cols3', document.querySelectorAll('.tb-col').length === 3);
+        const card = document.querySelector('[data-card-id]');
+        if (card) card.click();
+        window.setTimeout(function () {
+          assert('drawer', document.querySelectorAll('.tb-drawer').length === 1);
+          assert('fields4', document.querySelectorAll('.tb-field').length === 4);
+          assert('segs4', document.querySelectorAll('.tb-seg').length === 4);
+          assert('detail', document.querySelectorAll('.tb-detail').length === 1);
+          const text = document.querySelector('.tb-drawer') ? document.querySelector('.tb-drawer').textContent : '';
+          assert('noforbidden', !/任务类型|任务来源|预计耗时|标签/.test(text));
+          document.title = 'SMOKE ' + results.join(' ');
+        }, 500);
+      });
+    }, 900);
+  }
+
+  /*
+   * `?smoke=2` drives the real write paths through the real HTTP layer:
+   * create a card, complete it, change priority, tick a subtask, post a
+   * comment, add a stage and drag a card across columns. Results land in the
+   * document title so a headless run can read them with --dump-dom.
+   */
+  if (params.get('smoke') === '2') {
+    const results = [];
+    const ok = (name, value) => { results.push(name + '=' + (value ? 'ok' : 'FAIL')) };
+    const sleep = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
+    const setVal = (el, value) => {
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const press = (el, key, extra) => {
+      el.dispatchEvent(new KeyboardEvent('keydown', Object.assign({ key: key, bubbles: true, cancelable: true }, extra || {})));
+    };
+    const find = (sel, test) => Array.prototype.find.call(document.querySelectorAll(sel), test || (() => true)) || null;
+    const byText = (sel, text) => find(sel, (node) => node.textContent.trim() === text);
+    const cardByTitle = (text) => find('[data-card-id]', (node) => node.textContent.indexOf(text) >= 0);
+    const closeDrawer = () => {
+      const button = document.querySelector('[aria-label="关闭抽屉"]');
+      if (button) button.click();
+    };
+
+    (async function () {
+      try {
+        await sleep(1000);
+        ok('projects3', document.querySelectorAll('[data-project-id]').length === 3);
+
+        find('[data-project-id="p_alpha"]').click();
+        await sleep(700);
+        ok('cols3', document.querySelectorAll('.tb-col').length === 3);
+
+        // create a card in the first group
+        document.querySelector('[data-add-card="todo"]').click();
+        await sleep(200);
+        const draft = document.querySelector('.tb-col-add-input');
+        setVal(draft, '冒烟新增任务');
+        press(draft, 'Enter');
+        await sleep(1000);
+        const created = cardByTitle('冒烟新增任务');
+        ok('createcard', created !== null);
+
+        if (created !== null) {
+          const id = created.getAttribute('data-card-id');
+          created.querySelector('.tb-check').click();
+          await sleep(1000);
+          const after = document.querySelector('[data-card-id="' + id + '"]');
+          ok('complete', after !== null && after.querySelector('.tb-check.done') !== null);
+
+          // drawer: priority + subtask + comment
+          after.querySelector('.tb-card-title').click();
+          await sleep(600);
+          ok('drawer', document.querySelectorAll('.tb-drawer').length === 1);
+          const seg = byText('.tb-seg', '重要');
+          if (seg) seg.click();
+          await sleep(1000);
+          ok('priority', byText('.tb-seg.on', '重要') !== null);
+          closeDrawer();
+          await sleep(500);
+          const moved = document.querySelector('[data-card-id="' + id + '"]');
+          ok('prioritycard', moved !== null && moved.textContent.indexOf('重要') >= 0);
+        }
+
+        // subtask on a demo card that already has three
+        const rich = document.querySelector('[data-card-id="c_1"]');
+        rich.click();
+        await sleep(600);
+        const row = find('.tb-sub-row', (node) => node.querySelector('.tb-check.done') === null);
+        if (row) row.querySelector('.tb-check').click();
+        await sleep(1000);
+        const head = find('.tb-d-sec-head', (node) => node.textContent.indexOf('子任务') >= 0);
+        ok('subtask', head !== null && head.textContent.indexOf('2/3') >= 0);
+
+        const input = document.querySelector('.tb-comment-input');
+        setVal(input, '冒烟留言');
+        press(input, 'Enter');
+        await sleep(1000);
+        ok('comment', document.querySelector('.tb-drawer').textContent.indexOf('冒烟留言') >= 0);
+        closeDrawer();
+        await sleep(400);
+
+        // detail: blur must NOT save, Ctrl+Enter must save
+        document.querySelector('[data-card-id="c_1"]').click();
+        await sleep(600);
+        const detail = document.querySelector('.tb-detail');
+        const before = detail.value;
+        setVal(detail, '冒烟详情未保存');
+        detail.dispatchEvent(new FocusEvent('blur'));
+        detail.blur();
+        await sleep(900);
+        closeDrawer();
+        await sleep(500);
+        document.querySelector('[data-card-id="c_1"]').click();
+        await sleep(600);
+        ok('detail-blur', document.querySelector('.tb-detail').value === before);
+        setVal(document.querySelector('.tb-detail'), '冒烟详情已保存');
+        press(document.querySelector('.tb-detail'), 'Enter', { ctrlKey: true });
+        await sleep(1000);
+        closeDrawer();
+        await sleep(500);
+        document.querySelector('[data-card-id="c_1"]').click();
+        await sleep(600);
+        ok('detail-save', document.querySelector('.tb-detail').value === '冒烟详情已保存');
+        closeDrawer();
+        await sleep(400);
+
+        // new stage
+        document.querySelector('.tb-side-add').click();
+        await sleep(200);
+        const stageInput = document.querySelector('.tb-side-input');
+        setVal(stageInput, '冒烟分组');
+        press(stageInput, 'Enter');
+        await sleep(1000);
+        ok('addstage', document.querySelectorAll('.tb-col').length === 4);
+
+        // drag the second card of the first group into the second group
+        const source = document.querySelector('[data-card-id="c_2"]');
+        const target = document.querySelector('[data-column-body="doing"]');
+        if (source !== null && target !== null) {
+          const from = source.getBoundingClientRect();
+          const to = target.getBoundingClientRect();
+          const x = from.left + 20;
+          const y = from.top + 16;
+          source.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: x, clientY: y }));
+          await sleep(120);
+          window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: to.left + 40, clientY: to.top + 24 }));
+          await sleep(120);
+          window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: to.left + 40, clientY: to.top + 24 }));
+          await sleep(120);
+          window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: to.left + 40, clientY: to.top + 24 }));
+          await sleep(1200);
+          const moved = document.querySelector('[data-card-id="c_2"]');
+          const body = moved === null ? null : moved.closest('[data-column-body]');
+          ok('drag', body !== null && body.getAttribute('data-column-body') === 'doing');
+        } else {
+          ok('drag', false);
+        }
+      } catch (error) {
+        results.push('EXCEPTION=' + (error && error.message ? error.message : String(error)));
+      }
+      document.title = 'SMOKE2 ' + results.join(' ');
+    })();
+  }
+
+  /*
+   * `?smoke=3` drops a card into an EMPTY column. The empty column body has
+   * zero height, so this is the case where a drop target can be missed.
+   */
+  if (params.get('smoke') === '3') {
+    const results = [];
+    const ok = (name, value) => { results.push(name + '=' + (value ? 'ok' : 'FAIL')) };
+    const sleep = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
+    const columnOf = (cardId) => {
+      const node = document.querySelector('[data-card-id="' + cardId + '"]');
+      const body = node === null ? null : node.closest('[data-column-body]');
+      return body === null ? null : body.getAttribute('data-column-body');
+    };
+    (async function () {
+      try {
+        await sleep(1000);
+        document.querySelector('[data-project-id="p_gamma"]').click();
+        await sleep(800);
+        ok('cols3', document.querySelectorAll('.tb-col').length === 3);
+        ok('start-in-todo', columnOf('d_1') === 'todo');
+
+        const card = document.querySelector('[data-card-id="d_1"]');
+        const target = document.querySelector('.tb-cols [data-stage-key="review"]');
+        const from = card.getBoundingClientRect();
+        const to = target.getBoundingClientRect();
+        const x = from.left + 20;
+        const y = from.top + 16;
+        const tx = to.left + to.width / 2;
+        const ty = to.top + Math.min(70, to.height - 8);
+        card.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: x, clientY: y }));
+        await sleep(120);
+        window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: tx, clientY: ty }));
+        await sleep(120);
+        window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: tx, clientY: ty }));
+        await sleep(120);
+        window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: tx, clientY: ty }));
+        await sleep(1200);
+        ok('moved-to-empty', columnOf('d_1') === 'review');
+
+        // drop it back into the empty column but BELOW its (short) box
+        const back = document.querySelector('[data-card-id="d_1"]');
+        const todo = document.querySelector('.tb-cols [data-stage-key="todo"]');
+        const start = back.getBoundingClientRect();
+        const todoRect = todo.getBoundingClientRect();
+        back.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: start.left + 20, clientY: start.top + 16 }));
+        await sleep(120);
+        const belowX = todoRect.left + todoRect.width / 2;
+        const belowY = todoRect.bottom + 60;
+        window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: belowX, clientY: belowY }));
+        await sleep(120);
+        window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: belowX, clientY: belowY }));
+        await sleep(1200);
+        ok('below-empty-box', columnOf('d_1') === 'todo');
+
+        // negative: dropping on the board header must NOT move the card
+        const before = columnOf('d_1');
+        const again = document.querySelector('[data-card-id="d_1"]');
+        const start2 = again.getBoundingClientRect();
+        const cols = document.querySelector('.tb-cols');
+        const colsRect = cols.getBoundingClientRect();
+        const reviewRect = document.querySelector('.tb-cols [data-stage-key="review"]').getBoundingClientRect();
+        const headerX = reviewRect.left + reviewRect.width / 2;
+        const headerY = colsRect.top - 24;
+        again.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: start2.left + 20, clientY: start2.top + 16 }));
+        await sleep(120);
+        window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: headerX, clientY: headerY }));
+        await sleep(120);
+        window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: headerX, clientY: headerY }));
+        await sleep(1000);
+        ok('header-no-move', columnOf('d_1') === before);
+      } catch (error) {
+        results.push('EXCEPTION=' + (error && error.message ? error.message : String(error)));
+      }
+      document.title = 'SMOKE3 ' + results.join(' ');
+    })();
+  }
+</script>
+</body>
+</html>
